@@ -37,7 +37,9 @@ docker run --rm \
   agent-hub/openclaw:dev start
 ```
 
-Default startup requires `OPENCLAW_GATEWAY_TOKEN` from runtime environment variables, Agent Hub template settings, or a Kubernetes Secret. The startup script writes this value to `~/.openclaw/.env` and preserves the full token, including the `sk-` prefix.
+Default startup requires `OPENCLAW_GATEWAY_TOKEN` from runtime environment variables, Agent Hub template settings, or a Kubernetes Secret. The startup script writes this value to `~/.openclaw/.env` and preserves the full token, including the `sk-` prefix, and binds `gateway.port` from `OPENCLAW_GATEWAY_PORT` / `AGENT_PORT` (default `18789`).
+
+When `OPENAI_API_KEY` and `OPENAI_BASE_URL` are set and `agents.defaults.model.primary` has not been switched to another provider (such as `aiproxy/*` via `ai-agent-switch`), startup queries `${OPENAI_BASE_URL}/models`, configures `models.providers["sealos-ai-gateway"]` (`api: "openai-completions"`) with `sealos-ai-gateway/<model>`, and fails fast if `/models` is unreachable or returns no models.
 
 The image always starts:
 

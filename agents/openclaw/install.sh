@@ -107,25 +107,135 @@ fi
 
 if [[ "$#" -eq 0 ]]; then
   : "${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN is required}"
+  export OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-${AGENT_PORT:-18789}}"
   umask 077
-  printf 'OPENCLAW_GATEWAY_TOKEN=%s\n' "$OPENCLAW_GATEWAY_TOKEN" >"${OPENCLAW_STATE_DIR}/.env"
   node <<'NODE'
 const fs = require("fs");
+const path = require("path");
 
-const configPath = process.env.OPENCLAW_CONFIG_PATH;
-const token = process.env.OPENCLAW_GATEWAY_TOKEN;
-const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-config.gateway = config.gateway && typeof config.gateway === "object" && !Array.isArray(config.gateway)
-  ? config.gateway
-  : {};
-config.gateway.auth = config.gateway.auth && typeof config.gateway.auth === "object" && !Array.isArray(config.gateway.auth)
-  ? config.gateway.auth
-  : {};
-config.gateway.auth.mode = "token";
-config.gateway.auth.token = token;
-fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+async function configure() {
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  const configPath = process.env.OPENCLAW_CONFIG_PATH;
+  const token = process.env.OPENCLAW_GATEWAY_TOKEN;
+  const rawPort = (process.env.OPENCLAW_GATEWAY_PORT || "18789").trim();
+  const parsedPort = Number.parseInt(rawPort, 10);
+  if (!Number.isInteger(parsedPort) || String(parsedPort) !== rawPort || parsedPort < 1 || parsedPort > 65535) {
+    console.error(`[ERROR] Invalid OpenClaw gateway port: ${rawPort}`);
+    process.exit(1);
+  }
+
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  config.gateway = isPlainObject(config.gateway) ? config.gateway : {};
+  config.gateway.port = parsedPort;
+  config.gateway.auth = isPlainObject(config.gateway.auth) ? config.gateway.auth : {};
+  config.gateway.auth.mode = "token";
+  config.gateway.auth.token = token;
+
+  const baseUrl = (process.env.OPENAI_BASE_URL || "").trim().replace(/\/+$/, "");
+  const apiKey = (process.env.OPENAI_API_KEY || "").trim();
+  const currentPrimary =
+    typeof config.agents?.defaults?.model?.primary === "string"
+      ? config.agents.defaults.model.primary.trim()
+      : "";
+  const sealosOwned =
+    !currentPrimary ||
+    currentPrimary === "openai/gpt-5.4" ||
+    currentPrimary.startsWith("sealos-ai-gateway/");
+
+  if (baseUrl && apiKey && sealosOwned) {
+    let payload;
+    try {
+      const response = await fetch(`${baseUrl}/models`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) {
+        console.error(`[ERROR] Sealos AI Gateway /models returned HTTP ${response.status}`);
+        process.exit(1);
+      }
+      payload = await response.json();
+    } catch (err) {
+      console.error(`[ERROR] Failed to query Sealos AI Gateway /models: ${err?.message || err}`);
+      process.exit(1);
+    }
+
+    if (!isPlainObject(payload)) {
+      console.error("[ERROR] Sealos AI Gateway /models returned non-object JSON payload");
+      process.exit(1);
+    }
+
+    const seen = new Set();
+    const models = [];
+    for (const item of Array.isArray(payload.data) ? payload.data : []) {
+      if (isPlainObject(item) && typeof item.id === "string") {
+        const id = item.id.trim();
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          models.push(id);
+        }
+      }
+    }
+
+    if (models.length === 0) {
+      console.error("[ERROR] Sealos AI Gateway /models returned no models");
+      process.exit(1);
+    }
+
+    const preferred = ["deepseek-v4-pro", "glm-5.1", "kimi-k2.6", "deepseek-chat", "gpt-5.4", "gpt-4o"];
+    const existingModel = currentPrimary.startsWith("sealos-ai-gateway/")
+      ? currentPrimary.slice("sealos-ai-gateway/".length)
+      : "";
+    const selected =
+      existingModel && seen.has(existingModel)
+        ? existingModel
+        : preferred.find((candidate) => seen.has(candidate)) || models[0];
+
+    config.models = isPlainObject(config.models) ? config.models : {};
+    config.models.mode = config.models.mode || "merge";
+    config.models.providers = isPlainObject(config.models.providers) ? config.models.providers : {};
+    config.models.providers["sealos-ai-gateway"] = {
+      baseUrl,
+      apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
+      api: "openai-completions",
+      models: models.map((id) => ({ id, name: id })),
+    };
+
+    config.agents = isPlainObject(config.agents) ? config.agents : {};
+    config.agents.defaults = isPlainObject(config.agents.defaults) ? config.agents.defaults : {};
+    config.agents.defaults.model = isPlainObject(config.agents.defaults.model)
+      ? config.agents.defaults.model
+      : {};
+    config.agents.defaults.model.primary = `sealos-ai-gateway/${selected}`;
+    console.log(`[INFO] Configured Sealos AI Gateway provider (${models.length} models, primary=sealos-ai-gateway/${selected})`);
+  }
+
+  const envEntries = [`OPENCLAW_GATEWAY_TOKEN=${token.replace(/[\r\n]/g, "")}`];
+  if (apiKey) {
+    envEntries.push(`OPENAI_API_KEY=${apiKey.replace(/[\r\n]/g, "")}`);
+  }
+  if (baseUrl) {
+    envEntries.push(`OPENAI_BASE_URL=${baseUrl.replace(/[\r\n]/g, "")}`);
+  }
+  const envPath = path.join(stateDir, ".env");
+  const envTmp = `${envPath}.tmp`;
+  fs.writeFileSync(envTmp, `${envEntries.join("\n")}\n`, { mode: 0o600 });
+  fs.renameSync(envTmp, envPath);
+
+  const cfgTmp = `${configPath}.tmp`;
+  fs.writeFileSync(cfgTmp, `${JSON.stringify(config, null, 2)}\n`);
+  fs.renameSync(cfgTmp, configPath);
+}
+
+configure().catch((err) => {
+  console.error(`[ERROR] Failed to prepare OpenClaw runtime config: ${err?.message || err}`);
+  process.exit(1);
+});
 NODE
-  exec env OPENCLAW_NO_RESPAWN=1 openclaw gateway run
+  exec env OPENCLAW_NO_RESPAWN=1 openclaw gateway run --port "$OPENCLAW_GATEWAY_PORT"
 fi
 
 case "$1" in
