@@ -15,6 +15,9 @@ fail() {
 }
 
 install_system_packages() {
+  if command -v ffmpeg >/dev/null 2>&1; then
+    return 0
+  fi
   apt-get update
   apt-get install -y --no-install-recommends ffmpeg
   rm -rf /var/lib/apt/lists/*
@@ -45,14 +48,34 @@ install_ai_agent_switch() {
 }
 
 install_hermes() {
-  rm -rf "$HERMES_SRC"
+  rm -rf "$HERMES_SRC" "$HERMES_VENV"
   mkdir -p "$(dirname "$HERMES_SRC")" "$HERMES_HOME"
   git clone --depth 1 "$HERMES_GIT_URL" "$HERMES_SRC"
 
-  cd "$HERMES_SRC"
-  "$UV_BIN" venv "$HERMES_VENV" --python 3.11
-  "$UV_BIN" pip install --python "${HERMES_VENV}/bin/python" -e ".[all]"
+  export HERMES_RUNTIME_DIR="${HERMES_RUNTIME_DIR:-/opt/hermes/tools}"
+  (
+    cd "$HERMES_SRC"
+    /usr/bin/python3 -c 'from pm import ensure; ensure("uv", explicit=True); ensure("python", explicit=True)'
+    local py314 tmp_cache
+    py314="$(/usr/bin/python3 -c 'from pm import installed_package; print(installed_package("python").binary)')"
+    tmp_cache="$(mktemp -d)"
+    trap 'rm -rf "$tmp_cache"' EXIT
+    /usr/bin/python3 -m pm.build_env \
+      --source "$HERMES_SRC" \
+      --python "$py314" \
+      --cache "$tmp_cache" \
+      --out "$HERMES_VENV" \
+      --extra all \
+      --record-selection
+  )
+
   [[ -x "${HERMES_VENV}/bin/hermes" ]] || fail "hermes was not installed"
+  "${HERMES_VENV}/bin/python" -c '
+import sys
+assert sys.version_info >= (3, 14), f"expected Python >= 3.14, got {sys.version}"
+import ruamel.yaml, openai, httpx, aiohttp, pydantic, hermes_cli.gateway, gateway.platforms.api_server
+' || fail "hermes Python 3.14 runtime dependency check failed"
+  "${HERMES_VENV}/bin/hermes" --version >/dev/null || fail "hermes --version failed"
 }
 
 write_default_config() {
@@ -93,6 +116,7 @@ export PATH="${HERMES_VENV}/bin:${PATH}"
 export API_SERVER_ENABLED="${API_SERVER_ENABLED:-true}"
 export API_SERVER_HOST="${API_SERVER_HOST:-0.0.0.0}"
 export API_SERVER_PORT="${API_SERVER_PORT:-${AGENT_PORT:-8642}}"
+export HERMES_GATEWAY_NO_SUPERVISE=1
 
 mkdir -p "$HERMES_HOME" "${AGENT_WORKSPACE:-/workspace}"
 
@@ -104,8 +128,117 @@ if [[ ! -f "${HERMES_HOME}/.env" ]]; then
   install -m 0600 "$HERMES_DEFAULT_ENV_FILE" "${HERMES_HOME}/.env"
 fi
 
+configure_sealos_gateway_provider() {
+  if [[ -z "${OPENAI_API_KEY:-}" || -z "${OPENAI_BASE_URL:-}" ]]; then
+    return 0
+  fi
+
+  "${HERMES_VENV}/bin/python" - <<'PY'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from ruamel.yaml import YAML
+
+hermes_home = Path(os.environ.get("HERMES_HOME", "/root/.hermes"))
+config_path = hermes_home / "config.yaml"
+base_url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
+api_key = os.environ["OPENAI_API_KEY"].strip()
+
+if not base_url or not api_key:
+    sys.exit(0)
+
+yaml = YAML()
+yaml.preserve_quotes = True
+data = yaml.load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+if not isinstance(data, dict):
+    data = {}
+
+model_cfg = data.get("model")
+if not isinstance(model_cfg, dict):
+    model_cfg = {}
+    data["model"] = model_cfg
+
+current_provider = str(model_cfg.get("provider") or "").strip()
+if current_provider not in ("", "auto", "sealos-ai-gateway"):
+    # Preserve explicit provider choices such as ai-agent-switch (e.g. aiproxy).
+    sys.exit(0)
+
+req = urllib.request.Request(
+    f"{base_url}/models",
+    headers={"Authorization": f"Bearer {api_key}"},
+)
+try:
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        if resp.status < 200 or resp.status >= 300:
+            print(f"[ERROR] Sealos AI Gateway /models returned HTTP {resp.status}", file=sys.stderr)
+            sys.exit(1)
+        payload = json.loads(resp.read().decode("utf-8"))
+except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+    print(f"[ERROR] Failed to query Sealos AI Gateway /models: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(payload, dict):
+    print("[ERROR] Sealos AI Gateway /models returned non-object JSON payload", file=sys.stderr)
+    sys.exit(1)
+
+seen = set()
+models = []
+for item in payload.get("data") or []:
+    if isinstance(item, dict):
+        mid = str(item.get("id") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+
+if not models:
+    print("[ERROR] Sealos AI Gateway /models returned no models", file=sys.stderr)
+    sys.exit(1)
+
+preferred = ("deepseek-v4-pro", "glm-5.1", "kimi-k2.6", "deepseek-chat", "gpt-5.4", "gpt-4o")
+existing_default = str(model_cfg.get("default") or "").strip()
+preserve_existing = (
+    existing_default in seen
+    and (current_provider == "sealos-ai-gateway" or existing_default != "gpt-5.4")
+)
+if preserve_existing:
+    selected = existing_default
+else:
+    selected = next((m for m in preferred if m in seen), models[0])
+
+providers = data.get("providers")
+if not isinstance(providers, dict):
+    providers = {}
+    data["providers"] = providers
+
+providers["sealos-ai-gateway"] = {
+    "name": "Sealos AI Gateway",
+    "base_url": base_url,
+    "key_env": "OPENAI_API_KEY",
+    "transport": "openai_chat",
+    "default_model": selected,
+    "models": models,
+}
+model_cfg["provider"] = "sealos-ai-gateway"
+model_cfg["default"] = selected
+
+tmp_path = config_path.with_suffix(".yaml.tmp")
+with tmp_path.open("w", encoding="utf-8") as fh:
+    yaml.dump(data, fh)
+tmp_path.replace(config_path)
+print(f"[INFO] Configured Sealos AI Gateway provider ({len(models)} models, default={selected})")
+PY
+}
+
 if [[ "$#" -eq 0 ]]; then
   : "${API_SERVER_KEY:?API_SERVER_KEY is required}"
+  if [[ "${#API_SERVER_KEY}" -lt 16 ]]; then
+    echo "[ERROR] API_SERVER_KEY must be at least 16 characters" >&2
+    exit 1
+  fi
+  configure_sealos_gateway_provider
   exec hermes gateway run
 fi
 

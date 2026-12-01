@@ -20,6 +20,8 @@ ENV AGENT_NAME=hermes-agent \
     HERMES_HOME=/root/.hermes \
     HERMES_SRC=/opt/hermes/src \
     HERMES_VENV=/opt/hermes/venv \
+    HERMES_RUNTIME_DIR=/opt/hermes/tools \
+    HERMES_GATEWAY_NO_SUPERVISE=1 \
     API_SERVER_ENABLED=true \
     API_SERVER_HOST=0.0.0.0 \
     API_SERVER_PORT=8642 \
@@ -49,6 +51,6 @@ WORKDIR ${AGENT_WORKSPACE}
 VOLUME ["/workspace", "/root/.hermes"]
 EXPOSE 8642
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD test -n "$API_SERVER_KEY" && curl -fsS -H "Authorization: Bearer ${API_SERVER_KEY}" "http://127.0.0.1:${API_SERVER_PORT:-8642}/v1/models" >/dev/null || exit 1
+  CMD test -n "$API_SERVER_KEY" && curl -fsS -H "Authorization: Bearer ${API_SERVER_KEY}" "http://127.0.0.1:${API_SERVER_PORT:-${AGENT_PORT:-8642}}/v1/models" >/dev/null || exit 1
 ENTRYPOINT ["/init", "/opt/agent/entrypoint.sh"]
 CMD ["start"]

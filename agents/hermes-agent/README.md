@@ -13,7 +13,7 @@ The current implementation follows the shared Agent Hub runtime contract:
 
 ## Upstream Install
 
-- Hermes: clone `https://github.com/NousResearch/hermes-agent.git`, then install `.[all]` with `uv`
+- Hermes: clone `https://github.com/NousResearch/hermes-agent.git`, provision locked `uv` + Python 3.14 via Hermes `pm`, and build `/opt/hermes/venv` with `--extra all`
 - ai-agent-switch: `curl -fsSL https://raw.githubusercontent.com/sealos-apps/ai-agent-switch/main/install.sh | sh`
 
 ## Runtime Usage
@@ -23,7 +23,7 @@ The current implementation follows the shared Agent Hub runtime contract:
 ```bash
 docker run --rm \
   -p 127.0.0.1:28642:8642 \
-  -e API_SERVER_KEY=sk-local-hermes \
+  -e API_SERVER_KEY=hermes-api-server-token-1234 \
   agent-hub/hermes-agent:dev
 ```
 
@@ -32,11 +32,13 @@ Equivalent command:
 ```bash
 docker run --rm \
   -p 127.0.0.1:28642:8642 \
-  -e API_SERVER_KEY=sk-local-hermes \
+  -e API_SERVER_KEY=hermes-api-server-token-1234 \
   agent-hub/hermes-agent:dev start
 ```
 
-Default startup requires `API_SERVER_KEY` from runtime environment variables or a Kubernetes Secret.
+Default startup requires `API_SERVER_KEY` (at least 16 characters) from runtime environment variables or a Kubernetes Secret, honors `AGENT_PORT` when `API_SERVER_PORT` is unset, and sets `HERMES_GATEWAY_NO_SUPERVISE=1`.
+
+When `OPENAI_API_KEY` and `OPENAI_BASE_URL` are both set and `model.provider` in `~/.hermes/config.yaml` is still unset/`auto`/`sealos-ai-gateway`, startup queries `${OPENAI_BASE_URL}/models` and writes `providers.sealos-ai-gateway` (`transport: openai_chat`). Explicit providers configured by `ai-agent-switch` (such as `aiproxy`) are preserved untouched.
 
 The image always starts:
 
