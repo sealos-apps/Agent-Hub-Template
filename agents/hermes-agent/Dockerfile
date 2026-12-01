@@ -24,7 +24,6 @@ ENV AGENT_NAME=hermes-agent \
     HERMES_GATEWAY_NO_SUPERVISE=1 \
     API_SERVER_ENABLED=true \
     API_SERVER_HOST=0.0.0.0 \
-    API_SERVER_PORT=8642 \
     PATH=/opt/agent/bin:/opt/hermes/venv/bin:$PATH
 
 LABEL org.opencontainers.image.title="Hermes Agent" \

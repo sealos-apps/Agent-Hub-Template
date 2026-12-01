@@ -94,7 +94,6 @@ EOF
   cat >"${HERMES_DEFAULTS_DIR}/.env" <<'EOF'
 API_SERVER_ENABLED=true
 API_SERVER_HOST=0.0.0.0
-API_SERVER_PORT=8642
 EOF
 
   install -m 0644 "${HERMES_DEFAULTS_DIR}/config.yaml" "${HERMES_HOME}/config.yaml"

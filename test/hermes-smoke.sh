@@ -158,20 +158,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(log_path, "a") as f:
             f.write(f"POST {self.path} {raw}\n")
         if self.path == "/v1/chat/completions":
-            body = json.dumps({
-                "id": "chatcmpl-smoke",
-                "object": "chat.completion",
-                "model": "deepseek-v4-pro",
-                "choices": [{
-                    "index": 0,
-                    "message": {"role": "assistant", "content": "MOCK_HERMES_CHAT_OK"},
-                    "finish_reason": "stop",
-                }],
-            }).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                req = json.loads(raw)
+            except json.JSONDecodeError:
+                req = {}
+            if req.get("stream"):
+                chunks = [
+                    {
+                        "id": "chatcmpl-smoke",
+                        "object": "chat.completion.chunk",
+                        "model": "deepseek-v4-pro",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "MOCK_HERMES_CHAT_OK"},
+                            "finish_reason": None,
+                        }],
+                    },
+                    {
+                        "id": "chatcmpl-smoke",
+                        "object": "chat.completion.chunk",
+                        "model": "deepseek-v4-pro",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": "stop",
+                        }],
+                    },
+                ]
+                sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(sse.encode())
+            else:
+                body = json.dumps({
+                    "id": "chatcmpl-smoke",
+                    "object": "chat.completion",
+                    "model": "deepseek-v4-pro",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "MOCK_HERMES_CHAT_OK"},
+                        "finish_reason": "stop",
+                    }],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()
