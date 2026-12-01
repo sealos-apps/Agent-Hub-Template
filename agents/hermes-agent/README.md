@@ -6,7 +6,7 @@ The current implementation follows the shared Agent Hub runtime contract:
 
 - fixed entrypoint: `entrypoint.sh start`
 - bundled `ai-agent-switch`
-- no model initialization during image build or default startup
+- no model initialization during image build or when `OPENAI_*` env vars are unset
 - current model state is read with `ai-agent-switch client show hermes --json`
 - no promise to pass arbitrary Hermes CLI arguments through deployment settings
 - configuration is written to native Hermes files: `~/.hermes/config.yaml` and `~/.hermes/.env`
