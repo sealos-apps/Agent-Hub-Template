@@ -76,14 +76,6 @@ if [[ -z "${OPENAI_BASE_URL:-}" && -n "${AGENT_MODEL_BASEURL:-}" ]]; then
 fi
 
 configure_gateway_provider() {
-  local patch_file="${DSH_HOME}/profiles/web/cordis.patch.yml"
-  if [[ -f "$patch_file" ]]; then
-    local effective
-    effective="$(grep -v '^[[:space:]]*#' "$patch_file" | tr -d '[:space:]' || true)"
-    if [[ -n "$effective" && "$effective" != "[]" ]]; then
-      return 0
-    fi
-  fi
   if [[ -z "${OPENAI_API_KEY:-}" || -z "${OPENAI_BASE_URL:-}" ]]; then
     return 0
   fi
@@ -99,6 +91,27 @@ const explicitDefault = (process.env.DSH_DEFAULT_MODEL || process.env.AGENT_MODE
 const patchPath = path.join(dshHome, "profiles", "web", "cordis.patch.yml");
 
 if (!baseURL || !apiKey) process.exit(0);
+
+let existingProvider = "";
+let existingModel = "";
+if (fs.existsSync(patchPath)) {
+  const rawPatch = fs.readFileSync(patchPath, "utf8");
+  const effective = rawPatch
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*#/.test(line))
+    .join("")
+    .replace(/\s+/g, "");
+  if (effective && effective !== "[]") {
+    const providerMatch = rawPatch.match(/^\s*provider:\s*["']?([^"'\s#]+)["']?\s*$/m);
+    existingProvider = providerMatch ? providerMatch[1].trim() : "";
+    if (existingProvider !== "sealos-ai-gateway") {
+      // Preserve explicit user or ai-agent-switch provider configuration (e.g. aiproxy).
+      process.exit(0);
+    }
+    const modelMatch = rawPatch.match(/^\s*model:\s*["']?([^"'\s#]+)["']?\s*$/m);
+    existingModel = modelMatch ? modelMatch[1].trim() : "";
+  }
+}
 
 const preferredOrder = [
   "deepseek-v4-pro",
@@ -116,26 +129,32 @@ const preferredOrder = [
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
-      console.error(`[WARN] AI Gateway /models returned HTTP ${res.status}; skipping auto provider config`);
-      return;
+      console.error(`[ERROR] Sealos AI Gateway /models returned HTTP ${res.status}`);
+      process.exit(1);
     }
     const body = await res.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      console.error("[ERROR] Sealos AI Gateway /models returned non-object JSON payload");
+      process.exit(1);
+    }
     const seen = new Set();
     const models = [];
-    for (const item of Array.isArray(body?.data) ? body.data : []) {
+    for (const item of Array.isArray(body.data) ? body.data : []) {
       const id = typeof item?.id === "string" ? item.id.trim() : "";
       if (!id || seen.has(id)) continue;
       seen.add(id);
       models.push(id);
     }
     if (models.length === 0) {
-      console.error("[WARN] AI Gateway /models returned no models; skipping auto provider config");
-      return;
+      console.error("[ERROR] Sealos AI Gateway /models returned no models");
+      process.exit(1);
     }
 
     let defaultModel = "";
     if (explicitDefault && seen.has(explicitDefault)) {
       defaultModel = explicitDefault;
+    } else if (existingModel && seen.has(existingModel)) {
+      defaultModel = existingModel;
     } else {
       for (const candidate of preferredOrder) {
         if (seen.has(candidate)) {
@@ -167,13 +186,16 @@ const preferredOrder = [
     ];
 
     fs.mkdirSync(path.dirname(patchPath), { recursive: true });
-    fs.writeFileSync(patchPath, lines.join("\n"), { mode: 0o644 });
+    const tmpPatchPath = `${patchPath}.tmp`;
+    fs.writeFileSync(tmpPatchPath, lines.join("\n"), { mode: 0o644 });
+    fs.renameSync(tmpPatchPath, patchPath);
     console.log(
       `[INFO] Configured Sealos AI Gateway provider (${models.length} models, default=${defaultModel})`,
     );
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
-    console.error(`[WARN] Failed to configure AI Gateway provider: ${msg}`);
+    console.error(`[ERROR] Failed to query Sealos AI Gateway /models: ${msg}`);
+    process.exit(1);
   }
 })();
 NODE
