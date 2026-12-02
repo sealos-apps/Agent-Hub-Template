@@ -2,6 +2,7 @@
 set -euo pipefail
 
 AGENT_HOME="${AGENT_HOME:-/opt/agent}"
+NODE_MAJOR="${NODE_MAJOR:-24}"
 OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-/root/.openclaw}"
 OPENCLAW_CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-${OPENCLAW_STATE_DIR}/openclaw.json}"
 OPENCLAW_WORKSPACE="${OPENCLAW_WORKSPACE:-/workspace}"
@@ -12,9 +13,27 @@ fail() {
   exit 1
 }
 
+install_node_24() {
+  curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
+  apt-get install -y --no-install-recommends nodejs
+  rm -rf /var/lib/apt/lists/*
+  local version
+  version="$(node -v)"
+  [[ "$version" == v24.* ]] || fail "expected Node 24.x, got ${version}"
+  node -e '
+    const [major, minor] = process.versions.node.split(".").map(Number);
+    if (major !== 24 || minor < 16) {
+      console.error(`expected Node >=24.16.0 <25, got ${process.versions.node}`);
+      process.exit(1);
+    }
+  ' || fail "Node ${version} does not satisfy OpenClaw >=24.16.0 <25"
+}
+
 install_openclaw() {
   npm install -g openclaw@latest
+  npm cache clean --force
   command -v openclaw >/dev/null 2>&1 || fail "openclaw was not installed"
+  openclaw --version >/dev/null 2>&1 || fail "openclaw --version failed"
 }
 
 install_ai_agent_switch() {
@@ -252,6 +271,7 @@ EOF
 }
 
 install_agent() {
+  install_node_24
   install_openclaw
   install_ai_agent_switch
   write_default_config
