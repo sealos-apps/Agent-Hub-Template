@@ -47,6 +47,52 @@ install_ai_agent_switch() {
   ) || fail "ai-agent-switch was not installed"
 }
 
+resolve_pm_target() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      printf 'linux-x64\n'
+      ;;
+    aarch64|arm64)
+      printf 'linux-arm64\n'
+      ;;
+    *)
+      fail "unsupported architecture for hermes bootstrap Python: $(uname -m)"
+      ;;
+  esac
+}
+
+bootstrap_pm_python() {
+  local hermes_src="$1" boot_dir="$2" target lock_info py_url py_sha256 archive
+  target="$(resolve_pm_target)"
+  lock_info="$(
+    /usr/bin/python3 - "${hermes_src}/pm/lock.json" "$target" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock_path = Path(sys.argv[1])
+target = sys.argv[2]
+data = json.loads(lock_path.read_text(encoding="utf-8"))
+artifact = data.get("packages", {}).get("python", {}).get("artifacts", {}).get(target)
+if not isinstance(artifact, dict) or not artifact.get("url") or not artifact.get("sha256"):
+    raise SystemExit(f"missing python artifact for {target} in {lock_path}")
+print(f"{artifact['url']}\t{artifact['sha256']}")
+PY
+  )" || fail "failed to read bootstrap Python entry from pm/lock.json"
+  IFS=$'\t' read -r py_url py_sha256 <<<"$lock_info"
+  [[ -n "$py_url" && -n "$py_sha256" ]] || fail "incomplete python artifact metadata in pm/lock.json"
+
+  mkdir -p "$boot_dir"
+  archive="${boot_dir}/python.tar.gz"
+  curl --connect-timeout 10 --max-time 300 --retry 3 --retry-delay 2 -fsSL "$py_url" -o "$archive"
+  printf '%s  %s\n' "$py_sha256" "$archive" | sha256sum -c - >/dev/null \
+    || fail "bootstrap Python sha256 mismatch for ${py_url}"
+  tar -xzf "$archive" -C "$boot_dir" --strip-components=1
+  rm -f "$archive"
+  [[ -x "${boot_dir}/bin/python3" ]] || fail "bootstrap Python binary missing in ${boot_dir}"
+  "${boot_dir}/bin/python3" --version >/dev/null || fail "bootstrap Python failed to execute"
+}
+
 install_hermes() {
   rm -rf "$HERMES_SRC" "$HERMES_VENV"
   mkdir -p "$(dirname "$HERMES_SRC")" "$HERMES_HOME"
@@ -54,13 +100,17 @@ install_hermes() {
 
   export HERMES_RUNTIME_DIR="${HERMES_RUNTIME_DIR:-/opt/hermes/tools}"
   (
-    cd "$HERMES_SRC"
-    /usr/bin/python3 -c 'from pm import ensure; ensure("uv", explicit=True); ensure("python", explicit=True)'
-    local py314 tmp_cache
-    py314="$(/usr/bin/python3 -c 'from pm import installed_package; print(installed_package("python").binary)')"
+    local boot_dir boot_py py314 tmp_cache
+    boot_dir="$(mktemp -d)"
     tmp_cache="$(mktemp -d)"
-    trap 'rm -rf "$tmp_cache"' EXIT
-    /usr/bin/python3 -m pm.build_env \
+    trap 'rm -rf "$boot_dir" "$tmp_cache"' EXIT
+    bootstrap_pm_python "$HERMES_SRC" "$boot_dir"
+    boot_py="${boot_dir}/bin/python3"
+
+    cd "$HERMES_SRC"
+    "$boot_py" -c 'from pm import ensure; ensure("uv", explicit=True); ensure("python", explicit=True)'
+    py314="$("$boot_py" -c 'from pm import installed_package; print(installed_package("python").binary)')"
+    "$boot_py" -m pm.build_env \
       --source "$HERMES_SRC" \
       --python "$py314" \
       --cache "$tmp_cache" \
