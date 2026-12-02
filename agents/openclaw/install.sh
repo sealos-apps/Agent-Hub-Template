@@ -72,10 +72,18 @@ write_default_config() {
     "auth": {
       "mode": "token"
     },
+    "trustedProxies": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "100.64.0.0/10",
+      "127.0.0.1/32",
+      "::1/128",
+      "fc00::/7"
+    ],
     "controlUi": {
       "enabled": true,
-      "allowedOrigins": ["*"],
-      "dangerouslyDisableDeviceAuth": true
+      "allowedOrigins": ["*"]
     }
   },
   "agents": {
@@ -153,6 +161,22 @@ async function configure() {
   config.gateway.auth = isPlainObject(config.gateway.auth) ? config.gateway.auth : {};
   config.gateway.auth.mode = "token";
   config.gateway.auth.token = token;
+  if (!Array.isArray(config.gateway.trustedProxies) || config.gateway.trustedProxies.length === 0) {
+    config.gateway.trustedProxies = [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "100.64.0.0/10",
+      "127.0.0.1/32",
+      "::1/128",
+      "fc00::/7",
+    ];
+  }
+  config.gateway.controlUi = isPlainObject(config.gateway.controlUi) ? config.gateway.controlUi : {};
+  if (!Array.isArray(config.gateway.controlUi.allowedOrigins) || config.gateway.controlUi.allowedOrigins.length === 0) {
+    config.gateway.controlUi.allowedOrigins = ["*"];
+  }
+  delete config.gateway.controlUi.dangerouslyDisableDeviceAuth;
 
   const baseUrl = (process.env.OPENAI_BASE_URL || "").trim().replace(/\/+$/, "");
   const apiKey = (process.env.OPENAI_API_KEY || "").trim();

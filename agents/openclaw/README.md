@@ -68,7 +68,7 @@ OpenClaw configuration is still written to native configuration files:
 
 Image build and default startup do not initialize or switch models. Model and provider configuration is handled by Agent Hub at runtime.
 
-In Agent Hub, access to the same Devbox is controlled by platform authentication and the gateway token. The image writes `gateway.controlUi.allowedOrigins=["*"]` and `gateway.controlUi.dangerouslyDisableDeviceAuth=true` by default, disabling OpenClaw Control UI origin restrictions and device pairing.
+In Agent Hub, access to the same Devbox is controlled by platform authentication and the gateway token. The image writes `gateway.controlUi.allowedOrigins=["*"]` and cluster-private `gateway.trustedProxies` CIDRs by default so Control UI and WebSocket handshakes work behind Kubernetes/Docker reverse proxies, and browsers pair via the gateway's one-time `openclaw dashboard --json` handoff or device approval flow (upstream retired `dangerouslyDisableDeviceAuth` in `2026.8.1+`).
 
 ### Show ai-agent-switch Status
 

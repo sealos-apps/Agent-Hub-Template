@@ -117,7 +117,13 @@ docker exec -e HOME=/root "$CONTAINER" ai-agent-switch client configure \
 docker exec -e HOME=/root "$CONTAINER" ai-agent-switch client show openclaw --json | python3 -c 'import json, sys; payload=json.load(sys.stdin); assert payload["providerId"] == "aiproxy", payload; assert payload["modelId"] == "glm-4.6", payload'
 docker exec "$CONTAINER" sh -lc 'grep -q "\"primary\": \"aiproxy/glm-4.6\"" /root/.openclaw/openclaw.json'
 docker exec "$CONTAINER" sh -lc 'grep -q "^OPENCLAW_GATEWAY_TOKEN=sk-openclaw-smoke-local-token$" /root/.openclaw/.env'
-docker exec "$CONTAINER" node -e 'const fs=require("fs"); const cfg=JSON.parse(fs.readFileSync("/root/.openclaw/openclaw.json","utf8")); if (cfg.gateway?.auth?.token !== process.env.OPENCLAW_GATEWAY_TOKEN) throw new Error("gateway token is not configured"); if (cfg.gateway?.controlUi?.dangerouslyDisableDeviceAuth !== true) throw new Error("control UI device auth is not disabled");'
+docker exec "$CONTAINER" node -e 'const fs=require("fs"); const cfg=JSON.parse(fs.readFileSync("/root/.openclaw/openclaw.json","utf8")); if (cfg.gateway?.auth?.token !== process.env.OPENCLAW_GATEWAY_TOKEN) throw new Error("gateway token is not configured"); if (!Array.isArray(cfg.gateway?.trustedProxies) || cfg.gateway.trustedProxies.length === 0) throw new Error("gateway.trustedProxies is not configured"); if ("dangerouslyDisableDeviceAuth" in (cfg.gateway?.controlUi || {})) throw new Error("retired dangerouslyDisableDeviceAuth must not be present");'
+docker exec "$CONTAINER" openclaw dashboard --json | python3 -c 'import json, sys; payload=json.load(sys.stdin); assert payload.get("ok") is True and "bootstrapToken=" in payload.get("browserUrl", "") and "bootstrapProfile=owner" in payload.get("browserUrl", ""), payload'
+curl --noproxy '*' -fsS --max-time 5 \
+  -H "X-Forwarded-For: 203.0.113.42" \
+  -H "X-Forwarded-Proto: https" \
+  -H "X-Forwarded-Host: demo.sealosbja.site" \
+  "http://127.0.0.1:${HOST_PORT}/" >/dev/null || fail "Control UI failed behind forwarded proxy headers"
 
 printf '==> verifying Desktop Devbox start_script contract (/init + sleep infinity)\n'
 MOCK_LOG="$(mktemp)"
@@ -272,6 +278,10 @@ docker exec "$DEVBOX_CONTAINER" node -e '
 docker exec -e OPENAI_API_KEY=sk-hermes-smoke-key "$DEVBOX_CONTAINER" \
   /opt/agent/bin/start config validate --json \
   | python3 -c 'import json, sys; payload=json.load(sys.stdin); assert payload["valid"] is True, payload'
+
+docker exec "$DEVBOX_CONTAINER" \
+  /opt/agent/bin/start dashboard --json \
+  | python3 -c 'import json, sys; payload=json.load(sys.stdin); assert payload.get("ok") is True and payload.get("port") == 19789 and "bootstrapToken=" in payload.get("browserUrl", ""), payload'
 
 docker exec -e OPENAI_API_KEY=sk-hermes-smoke-key "$DEVBOX_CONTAINER" \
   /opt/agent/bin/start agent --local --agent main --message "Say hi" --json \
