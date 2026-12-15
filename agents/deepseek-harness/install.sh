@@ -24,6 +24,7 @@ install_node_24() {
 
 install_dsh() {
   npm install -g "${DSH_PACKAGE}@${DSH_VERSION}"
+  npm install --prefix "$AGENT_HOME" --no-save --no-package-lock yaml@2
   npm cache clean --force
   command -v dsh >/dev/null 2>&1 || fail "dsh was not installed"
   dsh --version >/dev/null 2>&1 || fail "dsh --version failed"
@@ -76,13 +77,10 @@ if [[ -z "${OPENAI_BASE_URL:-}" && -n "${AGENT_MODEL_BASEURL:-}" ]]; then
 fi
 
 configure_gateway_provider() {
-  if [[ -z "${OPENAI_API_KEY:-}" || -z "${OPENAI_BASE_URL:-}" ]]; then
-    return 0
-  fi
-
   node <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
+const YAML = require(path.join(process.env.AGENT_HOME, "node_modules", "yaml"));
 
 const dshHome = process.env.DSH_HOME || "/root/.dsh";
 const baseURL = (process.env.OPENAI_BASE_URL || "").trim().replace(/\/+$/, "");
@@ -90,28 +88,59 @@ const apiKey = (process.env.OPENAI_API_KEY || "").trim();
 const explicitDefault = (process.env.DSH_DEFAULT_MODEL || process.env.AGENT_MODEL || "").trim();
 const patchPath = path.join(dshHome, "profiles", "web", "cordis.patch.yml");
 
-if (!baseURL || !apiKey) process.exit(0);
+const gateway = "sealos-ai-gateway";
+const patch = YAML.parseDocument(fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "");
+if (patch.errors.length) throw patch.errors[0];
+if (patch.contents === null) patch.contents = patch.createNode([]);
+if (!YAML.isSeq(patch.contents)) throw new Error(`Expected a YAML sequence in ${patchPath}`);
 
-let existingProvider = "";
-let existingModel = "";
-if (fs.existsSync(patchPath)) {
-  const rawPatch = fs.readFileSync(patchPath, "utf8");
-  const effective = rawPatch
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*#/.test(line))
-    .join("")
-    .replace(/\s+/g, "");
-  if (effective && effective !== "[]") {
-    const providerMatch = rawPatch.match(/^\s*provider:\s*["']?([^"'\s#]+)["']?\s*$/m);
-    existingProvider = providerMatch ? providerMatch[1].trim() : "";
-    if (existingProvider !== "sealos-ai-gateway") {
-      // Preserve explicit user or ai-agent-switch provider configuration (e.g. aiproxy).
-      process.exit(0);
-    }
-    const modelMatch = rawPatch.match(/^\s*model:\s*["']?([^"'\s#]+)["']?\s*$/m);
-    existingModel = modelMatch ? modelMatch[1].trim() : "";
+function findPlugin(id) {
+  return patch.contents.items.find((item) => YAML.isMap(item) && item.get("id") === id);
+}
+
+function ensurePlugin(id) {
+  let plugin = findPlugin(id);
+  if (!plugin) {
+    plugin = patch.createNode({ id });
+    patch.add(plugin);
+  }
+  return plugin;
+}
+
+function removeEmptyPlugin(plugin) {
+  if (plugin.items.length === 2 && plugin.get("config").items.length === 0) {
+    patch.delete(patch.contents.items.indexOf(plugin));
   }
 }
+
+function savePatch() {
+  fs.mkdirSync(path.dirname(patchPath), { recursive: true });
+  const tmpPatchPath = `${patchPath}.tmp`;
+  fs.writeFileSync(tmpPatchPath, String(patch), { mode: 0o600 });
+  fs.renameSync(tmpPatchPath, patchPath);
+}
+
+const defaults = findPlugin("agent-default-model");
+const existingProvider = defaults?.getIn(["config", "provider"]);
+const existingModel = defaults?.getIn(["config", "model"]);
+if (!baseURL || !apiKey) {
+  const llm = findPlugin("llm-pi-ai");
+  const providers = llm?.getIn(["config", "providers"]);
+  const removed = providers?.delete(gateway);
+  if (removed && !providers.items.length) {
+    llm.deleteIn(["config", "providers"]);
+    removeEmptyPlugin(llm);
+  }
+  if (existingProvider === gateway) {
+    defaults.deleteIn(["config", "provider"]);
+    defaults.deleteIn(["config", "model"]);
+    removeEmptyPlugin(defaults);
+  }
+  if (removed || existingProvider === gateway) savePatch();
+  process.exit(0);
+}
+
+if (existingProvider && existingProvider !== gateway) process.exit(0);
 
 const preferredOrder = [
   "deepseek-v4-pro",
@@ -167,34 +196,23 @@ const preferredOrder = [
       defaultModel = models.find((id) => id.toLowerCase().includes("deepseek")) || models[0];
     }
 
-    const lines = [
-      "- id: llm-pi-ai",
-      "  config:",
-      "    providers:",
-      "      sealos-ai-gateway:",
-      "        displayName: Sealos AI Gateway",
-      "        apiKeyEnv: OPENAI_API_KEY",
-      "        api: openai-completions",
-      `        baseURL: ${JSON.stringify(baseURL)}`,
-      "        models:",
-      ...models.map((id) => `          - id: ${JSON.stringify(id)}`),
-      "- id: agent-default-model",
-      "  config:",
-      "    provider: sealos-ai-gateway",
-      `    model: ${JSON.stringify(defaultModel)}`,
-      "",
-    ];
-
-    fs.mkdirSync(path.dirname(patchPath), { recursive: true });
-    const tmpPatchPath = `${patchPath}.tmp`;
-    fs.writeFileSync(tmpPatchPath, lines.join("\n"), { mode: 0o644 });
-    fs.renameSync(tmpPatchPath, patchPath);
+    ensurePlugin("llm-pi-ai").setIn(["config", "providers", gateway], patch.createNode({
+      displayName: "Sealos AI Gateway",
+      apiKeyEnv: "OPENAI_API_KEY",
+      api: "openai-completions",
+      baseURL,
+      models: models.map((id) => ({ id })),
+    }));
+    const selection = ensurePlugin("agent-default-model");
+    selection.setIn(["config", "provider"], gateway);
+    selection.setIn(["config", "model"], defaultModel);
+    savePatch();
     console.log(
       `[INFO] Configured Sealos AI Gateway provider (${models.length} models, default=${defaultModel})`,
     );
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
-    console.error(`[ERROR] Failed to query Sealos AI Gateway /models: ${msg}`);
+    console.error(`[ERROR] Failed to configure Sealos AI Gateway: ${msg}`);
     process.exit(1);
   }
 })();

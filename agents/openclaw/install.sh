@@ -180,16 +180,21 @@ async function configure() {
 
   const baseUrl = (process.env.OPENAI_BASE_URL || "").trim().replace(/\/+$/, "");
   const apiKey = (process.env.OPENAI_API_KEY || "").trim();
-  const currentPrimary =
-    typeof config.agents?.defaults?.model?.primary === "string"
-      ? config.agents.defaults.model.primary.trim()
-      : "";
+  const model = config.agents?.defaults?.model;
+  const primary = typeof model === "string" ? model : model?.primary;
+  const currentPrimary = typeof primary === "string" ? primary.trim() : "";
   const sealosOwned =
     !currentPrimary ||
     currentPrimary === "openai/gpt-5.4" ||
     currentPrimary.startsWith("sealos-ai-gateway/");
 
-  if (baseUrl && apiKey && sealosOwned) {
+  if (!baseUrl || !apiKey) {
+    delete config.models?.providers?.["sealos-ai-gateway"];
+    if (currentPrimary.startsWith("sealos-ai-gateway/")) {
+      if (typeof model === "string") delete config.agents.defaults.model;
+      else delete model.primary;
+    }
+  } else if (sealosOwned) {
     let payload;
     try {
       const response = await fetch(`${baseUrl}/models`, {

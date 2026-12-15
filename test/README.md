@@ -18,6 +18,13 @@ Run static contract validation first:
 bash test/validate-agent-contract.sh
 ```
 
+To test gateway connection, refresh, and disconnect without Docker, use Node 24 and a Python environment with `ruamel.yaml`. The test runs the generated start scripts with stub agents and a local `/models` server.
+
+```bash
+npm install --prefix test/gateway-local --no-save --no-package-lock yaml@2
+python3 test/gateway-config.py
+```
+
 Then run real image smoke tests as needed:
 
 ```bash
