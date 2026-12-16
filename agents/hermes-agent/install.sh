@@ -187,6 +187,7 @@ import urllib.request
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 hermes_home = Path(os.environ.get("HERMES_HOME", "/root/.hermes"))
 config_path = hermes_home / "config.yaml"
@@ -195,7 +196,12 @@ api_key = os.environ.get("OPENAI_API_KEY", "").strip()
 
 yaml = YAML()
 yaml.preserve_quotes = True
-data = yaml.load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+try:
+    data = yaml.load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+except YAMLError as exc:
+    mark = getattr(exc, "problem_mark", None)
+    location = f":{mark.line + 1}:{mark.column + 1}" if mark is not None else ""
+    sys.exit(f"[ERROR] Invalid YAML in {config_path}{location} ({type(exc).__name__})")
 if not isinstance(data, dict):
     data = {}
 

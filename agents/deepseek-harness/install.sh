@@ -143,9 +143,8 @@ if (!baseURL || !apiKey) {
   }
   for (const defaults of findPlugins("agent-default-model")) {
     if (defaults.getIn(["config", "provider"]) !== gateway) continue;
-    defaults.deleteIn(["config", "provider"]);
-    defaults.deleteIn(["config", "model"]);
-    removeEmptyPlugin(defaults);
+    defaults.delete("config");
+    if (defaults.items.length === 1) patch.delete(patch.contents.items.indexOf(defaults));
     changed = true;
   }
   if (changed) savePatch();

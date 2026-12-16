@@ -65,17 +65,19 @@ bash -n "$AGENT_HOME/bin/start"
         else:
             yaml.dump(data, config)
 
-    if agent == "deepseek-harness":
-        config.parent.mkdir(parents=True)
-        secret = "sentinel-value"
-        malformed = f"- config: {{Authorization: Bearer {secret}}} ]\n"
-        config.write_text(malformed)
+    secret = "leakme"
+
+    def assert_invalid(path, malformed, diagnostic):
+        path.write_text(malformed)
         result = subprocess.run([binaries / "start"], env=env, capture_output=True, text=True, timeout=15)
         assert result.returncode != 0
         assert secret not in result.stdout + result.stderr
-        assert f"{config}:1:" in result.stderr
-        assert config.read_text() == malformed
+        assert f"{path}{diagnostic}" in result.stderr
+        assert path.read_text() == malformed
 
+    if agent == "deepseek-harness":
+        config.parent.mkdir(parents=True)
+        assert_invalid(config, f"- config: {{Authorization: Bearer {secret}}} ]\n", ":1:")
         config.write_text("")
         assert connect()[1]["config"]["provider"] == gateway
         assert start() == []
@@ -115,23 +117,31 @@ bash -n "$AGENT_HOME/bin/start"
         assert connect() == initial + enabled
         older = [
             {"id": "llm-pi-ai", "config": {"providers": {gateway: {"baseURL": "https://old.invalid"}}}},
-            {"id": "agent-default-model", "config": {"provider": gateway, "model": "old"}},
+            {"id": "agent-default-model", "config": {"provider": gateway, "model": "old", "reasoningEffort": "high"}},
+            {"id": "agent-default-model", "disabled": False, "config": {"provider": gateway, "model": "old"}},
         ]
         save(older + data)
     elif agent == "openclaw":
+        malformed = f'{{"apiKey":{secret}}}'
+        assert_invalid(config, malformed, " (SyntaxError)")
+        save(data)
         catalogs = [home / "agents" / name / "agent" / "models.json" for name in ("main", "second")]
         other = {"aiproxy": {"models": [{"id": "custom"}]}}
         for catalog in catalogs:
             catalog.parent.mkdir(parents=True)
+        assert_invalid(catalogs[0], malformed, " (SyntaxError)")
+        for catalog in catalogs:
             catalog.write_text(json.dumps({"providers": {**data["models"]["providers"], **other}, "version": 1}))
     elif agent == "hermes-agent":
+        assert_invalid(config, f"api_key: {secret}: invalid\n", ":1:")
+        save(data)
         config.chmod(0o600)
     disconnected = start()
     assert gateway not in config.read_text()
     assert "deepseek-v4-pro" not in config.read_text()
     if agent == "deepseek-harness":
         remaining = {"id": "llm-pi-ai", "config": {"providers": {"other": {"displayName": "Other"}}}}
-        assert disconnected == disabled + [ui, remaining]
+        assert disconnected == [{"id": "agent-default-model", "disabled": False}] + disabled + [ui, remaining]
         plugins = {item["id"]: item["config"] for item in data if "config" in item}
         providers = plugins["llm-pi-ai"]["providers"]
         plugins["agent-default-model"].update(provider="aiproxy", model="custom")

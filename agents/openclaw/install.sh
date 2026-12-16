@@ -144,6 +144,15 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function readJson(file) {
+  const raw = fs.readFileSync(file, "utf8");
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${file} (${error.name})`);
+  }
+}
+
 function writeJson(file, data) {
   const tmpPath = `${file}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
@@ -161,7 +170,7 @@ async function configure() {
     process.exit(1);
   }
 
-  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const config = readJson(configPath);
   config.gateway = isPlainObject(config.gateway) ? config.gateway : {};
   config.gateway.port = parsedPort;
   config.gateway.auth = isPlainObject(config.gateway.auth) ? config.gateway.auth : {};
@@ -198,7 +207,7 @@ async function configure() {
     delete config.models?.providers?.["sealos-ai-gateway"];
     for (const file of fs.globSync("agents/*/agent/models.json", { cwd: stateDir })) {
       const modelsPath = path.join(stateDir, file);
-      const catalog = JSON.parse(fs.readFileSync(modelsPath, "utf8"));
+      const catalog = readJson(modelsPath);
       if (catalog.providers?.["sealos-ai-gateway"] === undefined) continue;
       delete catalog.providers["sealos-ai-gateway"];
       writeJson(modelsPath, catalog);
