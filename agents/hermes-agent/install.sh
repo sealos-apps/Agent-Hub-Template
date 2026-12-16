@@ -185,6 +185,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from ruamel.yaml import YAML
 
 hermes_home = Path(os.environ.get("HERMES_HOME", "/root/.hermes"))
@@ -199,10 +200,9 @@ if not isinstance(data, dict):
     data = {}
 
 def save_config():
-    tmp_path = config_path.with_suffix(".yaml.tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
+    with NamedTemporaryFile("w", dir=hermes_home, encoding="utf-8", delete=False) as fh:
         yaml.dump(data, fh)
-    tmp_path.replace(config_path)
+    os.replace(fh.name, config_path)
 
 model_cfg = data.get("model")
 providers = data.get("providers")

@@ -94,12 +94,12 @@ if (patch.errors.length) throw patch.errors[0];
 if (patch.contents === null) patch.contents = patch.createNode([]);
 if (!YAML.isSeq(patch.contents)) throw new Error(`Expected a YAML sequence in ${patchPath}`);
 
-function findPlugin(id) {
-  return patch.contents.items.find((item) => YAML.isMap(item) && item.get("id") === id);
+function findPlugins(id) {
+  return patch.contents.items.filter((item) => YAML.isMap(item) && item.get("id") === id);
 }
 
 function ensurePlugin(id) {
-  let plugin = findPlugin(id);
+  let plugin = findPlugins(id).at(-1);
   if (!plugin) {
     plugin = patch.createNode({ id });
     patch.add(plugin);
@@ -120,26 +120,31 @@ function savePatch() {
   fs.renameSync(tmpPatchPath, patchPath);
 }
 
-const defaults = findPlugin("agent-default-model");
-const existingProvider = defaults?.getIn(["config", "provider"]);
-const existingModel = defaults?.getIn(["config", "model"]);
 if (!baseURL || !apiKey) {
-  const llm = findPlugin("llm-pi-ai");
-  const providers = llm?.getIn(["config", "providers"]);
-  const removed = providers?.delete(gateway);
-  if (removed && !providers.items.length) {
-    llm.deleteIn(["config", "providers"]);
-    removeEmptyPlugin(llm);
+  let changed = false;
+  for (const llm of findPlugins("llm-pi-ai")) {
+    const providers = llm.getIn(["config", "providers"]);
+    if (!providers?.delete(gateway)) continue;
+    changed = true;
+    if (!providers.items.length) {
+      llm.deleteIn(["config", "providers"]);
+      removeEmptyPlugin(llm);
+    }
   }
-  if (existingProvider === gateway) {
+  for (const defaults of findPlugins("agent-default-model")) {
+    if (defaults.getIn(["config", "provider"]) !== gateway) continue;
     defaults.deleteIn(["config", "provider"]);
     defaults.deleteIn(["config", "model"]);
     removeEmptyPlugin(defaults);
+    changed = true;
   }
-  if (removed || existingProvider === gateway) savePatch();
+  if (changed) savePatch();
   process.exit(0);
 }
 
+const defaults = findPlugins("agent-default-model").at(-1);
+const existingProvider = defaults?.getIn(["config", "provider"]);
+const existingModel = defaults?.getIn(["config", "model"]);
 if (existingProvider && existingProvider !== gateway) process.exit(0);
 
 const preferredOrder = [

@@ -52,7 +52,7 @@ bash -n "$AGENT_HOME/bin/start"
     gateway = "sealos-ai-gateway"
 
     def start(**credentials):
-        subprocess.run([binaries / "start"], env={**env, **credentials}, check=True)
+        subprocess.run([binaries / "start"], env={**env, **credentials}, check=True, umask=0o022)
         return yaml.load(config)
 
     def connect():
@@ -89,25 +89,44 @@ bash -n "$AGENT_HOME/bin/start"
         else:
             raise AssertionError("Expected model discovery to fail")
 
+        disabled = [{"id": plugin, "disabled": True} for plugin in ("llm-pi-ai", "agent-default-model")]
+        save(disabled + initial)
+
     data = connect()
     assert "deepseek-v4-pro" in config.read_text()
     assert "test-key" not in config.read_text()
+    if agent == "deepseek-harness":
+        provider["baseURL"] = url
+        assert data == disabled + initial
+        older = [
+            {"id": "llm-pi-ai", "config": {"providers": {gateway: {"baseURL": "https://old.invalid"}}}},
+            {"id": "agent-default-model", "config": {"provider": gateway, "model": "old"}},
+        ]
+        save(older + data)
+    elif agent == "openclaw":
+        catalogs = [home / "agents" / name / "agent" / "models.json" for name in ("main", "second")]
+        other = {"aiproxy": {"models": [{"id": "custom"}]}}
+        for catalog in catalogs:
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({"providers": {**data["models"]["providers"], **other}, "version": 1}))
+    elif agent == "hermes-agent":
+        config.chmod(0o600)
     disconnected = start()
     assert gateway not in config.read_text()
     assert "deepseek-v4-pro" not in config.read_text()
     if agent == "deepseek-harness":
-        provider["baseURL"] = url
-        assert data == initial
-        assert ui in disconnected
-        assert disconnected[1]["config"]["providers"] == {"other": {"displayName": "Other"}}
-        assert len(data) == 3
-        plugins = {item["id"]: item["config"] for item in data}
+        remaining = {"id": "llm-pi-ai", "config": {"providers": {"other": {"displayName": "Other"}}}}
+        assert disconnected == disabled + [ui, remaining]
+        plugins = {item["id"]: item["config"] for item in data if "config" in item}
         providers = plugins["llm-pi-ai"]["providers"]
         plugins["agent-default-model"].update(provider="aiproxy", model="custom")
     elif agent == "openclaw":
+        for catalog in catalogs:
+            assert json.loads(catalog.read_text()) == {"providers": other, "version": 1}
         providers = data["models"]["providers"]
         data["agents"]["defaults"]["model"]["primary"] = "aiproxy/custom"
     else:
+        assert config.stat().st_mode & 0o777 == 0o600
         providers = data["providers"]
         data["model"].update(provider="aiproxy", default="custom")
     providers["aiproxy"] = {"name": "Keep me"}

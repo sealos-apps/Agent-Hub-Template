@@ -144,6 +144,12 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function writeJson(file, data) {
+  const tmpPath = `${file}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmpPath, file);
+}
+
 async function configure() {
   const stateDir = process.env.OPENCLAW_STATE_DIR;
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -190,6 +196,13 @@ async function configure() {
 
   if (!baseUrl || !apiKey) {
     delete config.models?.providers?.["sealos-ai-gateway"];
+    for (const file of fs.globSync("agents/*/agent/models.json", { cwd: stateDir })) {
+      const modelsPath = path.join(stateDir, file);
+      const catalog = JSON.parse(fs.readFileSync(modelsPath, "utf8"));
+      if (catalog.providers?.["sealos-ai-gateway"] === undefined) continue;
+      delete catalog.providers["sealos-ai-gateway"];
+      writeJson(modelsPath, catalog);
+    }
     if (currentPrimary.startsWith("sealos-ai-gateway/")) {
       if (typeof model === "string") delete config.agents.defaults.model;
       else delete model.primary;
@@ -273,9 +286,7 @@ async function configure() {
   fs.writeFileSync(envTmp, `${envEntries.join("\n")}\n`, { mode: 0o600 });
   fs.renameSync(envTmp, envPath);
 
-  const cfgTmp = `${configPath}.tmp`;
-  fs.writeFileSync(cfgTmp, `${JSON.stringify(config, null, 2)}\n`);
-  fs.renameSync(cfgTmp, configPath);
+  writeJson(configPath, config);
 }
 
 configure().catch((err) => {
