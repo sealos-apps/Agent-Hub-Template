@@ -90,7 +90,13 @@ const patchPath = path.join(dshHome, "profiles", "web", "cordis.patch.yml");
 
 const gateway = "sealos-ai-gateway";
 const patch = YAML.parseDocument(fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "");
-if (patch.errors.length) throw patch.errors[0];
+if (patch.errors.length) {
+  const error = patch.errors[0];
+  const position = error.linePos?.[0];
+  const location = position ? `:${position.line}:${position.col}` : "";
+  console.error(`[ERROR] Invalid YAML in ${patchPath}${location} (${error.code})`);
+  process.exit(1);
+}
 if (patch.contents === null) patch.contents = patch.createNode([]);
 if (!YAML.isSeq(patch.contents)) throw new Error(`Expected a YAML sequence in ${patchPath}`);
 
@@ -98,8 +104,12 @@ function findPlugins(id) {
   return patch.contents.items.filter((item) => YAML.isMap(item) && item.get("id") === id);
 }
 
+function findConfiguredPlugin(id) {
+  return findPlugins(id).findLast((plugin) => plugin.has("config"));
+}
+
 function ensurePlugin(id) {
-  let plugin = findPlugins(id).at(-1);
+  let plugin = findConfiguredPlugin(id);
   if (!plugin) {
     plugin = patch.createNode({ id });
     patch.add(plugin);
@@ -142,7 +152,7 @@ if (!baseURL || !apiKey) {
   process.exit(0);
 }
 
-const defaults = findPlugins("agent-default-model").at(-1);
+const defaults = findConfiguredPlugin("agent-default-model");
 const existingProvider = defaults?.getIn(["config", "provider"]);
 const existingModel = defaults?.getIn(["config", "model"]);
 if (existingProvider && existingProvider !== gateway) process.exit(0);

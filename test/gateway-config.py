@@ -38,11 +38,12 @@ def check(agent, root, url):
         DSH_HOME=str(home), DSH_WEB_HOST="127.0.0.1",
     )
     installer = Path(f"agents/{agent}/install.sh").read_text().split('\nmain "$@"')[0]
+    installer = installer.replace('export PATH="', 'export PATH="${AGENT_HOME}/bin:')
     subprocess.run(["bash", "-c", installer + """
 if declare -F write_default_config >/dev/null; then write_default_config; fi
 write_start_script
 bash -n "$AGENT_HOME/bin/start"
-"""], env=env, check=True)
+"""], env=env, check=True, timeout=15)
     config = home / {
         "deepseek-harness": "profiles/web/cordis.patch.yml",
         "openclaw": "openclaw.json",
@@ -52,7 +53,7 @@ bash -n "$AGENT_HOME/bin/start"
     gateway = "sealos-ai-gateway"
 
     def start(**credentials):
-        subprocess.run([binaries / "start"], env={**env, **credentials}, check=True, umask=0o022)
+        subprocess.run([binaries / "start"], env={**env, **credentials}, check=True, umask=0o022, timeout=15)
         return yaml.load(config)
 
     def connect():
@@ -66,7 +67,16 @@ bash -n "$AGENT_HOME/bin/start"
 
     if agent == "deepseek-harness":
         config.parent.mkdir(parents=True)
-        config.touch()
+        secret = "sentinel-value"
+        malformed = f"- config: {{Authorization: Bearer {secret}}} ]\n"
+        config.write_text(malformed)
+        result = subprocess.run([binaries / "start"], env=env, capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0
+        assert secret not in result.stdout + result.stderr
+        assert f"{config}:1:" in result.stderr
+        assert config.read_text() == malformed
+
+        config.write_text("")
         assert connect()[1]["config"]["provider"] == gateway
         assert start() == []
         ui = {"id": "ui-settings-general", "config": {"welcomeNoticeVersion": "1.0"}}
@@ -98,6 +108,11 @@ bash -n "$AGENT_HOME/bin/start"
     if agent == "deepseek-harness":
         provider["baseURL"] = url
         assert data == disabled + initial
+        enabled = [{"id": plugin, "disabled": False} for plugin in ("llm-pi-ai", "agent-default-model")]
+        provider["baseURL"] = "https://old.invalid"
+        save(initial + enabled)
+        provider["baseURL"] = url
+        assert connect() == initial + enabled
         older = [
             {"id": "llm-pi-ai", "config": {"providers": {gateway: {"baseURL": "https://old.invalid"}}}},
             {"id": "agent-default-model", "config": {"provider": gateway, "model": "old"}},
@@ -132,6 +147,10 @@ bash -n "$AGENT_HOME/bin/start"
     providers["aiproxy"] = {"name": "Keep me"}
     save(data)
     assert connect() == data
+    if agent == "deepseek-harness":
+        data.extend(enabled)
+        save(data)
+        assert connect() == data
     del providers[gateway]
     assert start(OPENAI_API_KEY="test-key") == data
     assert start() == data
