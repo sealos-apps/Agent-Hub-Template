@@ -178,10 +178,6 @@ if [[ ! -f "${HERMES_HOME}/.env" ]]; then
 fi
 
 configure_sealos_gateway_provider() {
-  if [[ -z "${OPENAI_API_KEY:-}" || -z "${OPENAI_BASE_URL:-}" ]]; then
-    return 0
-  fi
-
   "${HERMES_VENV}/bin/python" - <<'PY'
 import json
 import os
@@ -189,27 +185,48 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 hermes_home = Path(os.environ.get("HERMES_HOME", "/root/.hermes"))
 config_path = hermes_home / "config.yaml"
-base_url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
-api_key = os.environ["OPENAI_API_KEY"].strip()
-
-if not base_url or not api_key:
-    sys.exit(0)
+base_url = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/")
+api_key = os.environ.get("OPENAI_API_KEY", "").strip()
 
 yaml = YAML()
 yaml.preserve_quotes = True
-data = yaml.load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+try:
+    data = yaml.load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+except YAMLError as exc:
+    mark = getattr(exc, "problem_mark", None)
+    location = f":{mark.line + 1}:{mark.column + 1}" if mark is not None else ""
+    sys.exit(f"[ERROR] Invalid YAML in {config_path}{location} ({type(exc).__name__})")
 if not isinstance(data, dict):
     data = {}
 
+def save_config():
+    with NamedTemporaryFile("w", dir=hermes_home, encoding="utf-8", delete=False) as fh:
+        yaml.dump(data, fh)
+    os.replace(fh.name, config_path)
+
 model_cfg = data.get("model")
+providers = data.get("providers")
+if not base_url or not api_key:
+    managed = isinstance(model_cfg, dict) and model_cfg.get("provider") == "sealos-ai-gateway"
+    registered = isinstance(providers, dict) and "sealos-ai-gateway" in providers
+    if managed:
+        del model_cfg["provider"]
+        model_cfg.pop("default", None)
+    if registered:
+        del providers["sealos-ai-gateway"]
+    if managed or registered:
+        save_config()
+    sys.exit(0)
+
 if not isinstance(model_cfg, dict):
     model_cfg = {}
     data["model"] = model_cfg
-
 current_provider = str(model_cfg.get("provider") or "").strip()
 if current_provider not in ("", "auto", "sealos-ai-gateway"):
     # Preserve explicit provider choices such as ai-agent-switch (e.g. aiproxy).
@@ -257,7 +274,6 @@ if preserve_existing:
 else:
     selected = next((m for m in preferred if m in seen), models[0])
 
-providers = data.get("providers")
 if not isinstance(providers, dict):
     providers = {}
     data["providers"] = providers
@@ -273,10 +289,7 @@ providers["sealos-ai-gateway"] = {
 model_cfg["provider"] = "sealos-ai-gateway"
 model_cfg["default"] = selected
 
-tmp_path = config_path.with_suffix(".yaml.tmp")
-with tmp_path.open("w", encoding="utf-8") as fh:
-    yaml.dump(data, fh)
-tmp_path.replace(config_path)
+save_config()
 print(f"[INFO] Configured Sealos AI Gateway provider ({len(models)} models, default={selected})")
 PY
 }

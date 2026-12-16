@@ -40,6 +40,8 @@ Default startup requires `API_SERVER_KEY` (at least 16 characters) from runtime 
 
 When `OPENAI_API_KEY` and `OPENAI_BASE_URL` are both set and `model.provider` in `~/.hermes/config.yaml` is still unset/`auto`/`sealos-ai-gateway`, startup queries `${OPENAI_BASE_URL}/models` and writes `providers.sealos-ai-gateway` (`transport: openai_chat`). Explicit providers configured by `ai-agent-switch` (such as `aiproxy`) are preserved untouched.
 
+If either variable is missing at startup, the script removes `providers.sealos-ai-gateway` and clears `model.provider` and `model.default` only if that provider is still selected.
+
 The image always starts:
 
 ```bash

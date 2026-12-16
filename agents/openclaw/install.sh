@@ -144,6 +144,21 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function readJson(file) {
+  const raw = fs.readFileSync(file, "utf8");
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${file} (${error.name})`);
+  }
+}
+
+function writeJson(file, data) {
+  const tmpPath = `${file}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmpPath, file);
+}
+
 async function configure() {
   const stateDir = process.env.OPENCLAW_STATE_DIR;
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -155,7 +170,7 @@ async function configure() {
     process.exit(1);
   }
 
-  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const config = readJson(configPath);
   config.gateway = isPlainObject(config.gateway) ? config.gateway : {};
   config.gateway.port = parsedPort;
   config.gateway.auth = isPlainObject(config.gateway.auth) ? config.gateway.auth : {};
@@ -180,16 +195,28 @@ async function configure() {
 
   const baseUrl = (process.env.OPENAI_BASE_URL || "").trim().replace(/\/+$/, "");
   const apiKey = (process.env.OPENAI_API_KEY || "").trim();
-  const currentPrimary =
-    typeof config.agents?.defaults?.model?.primary === "string"
-      ? config.agents.defaults.model.primary.trim()
-      : "";
+  const model = config.agents?.defaults?.model;
+  const primary = typeof model === "string" ? model : model?.primary;
+  const currentPrimary = typeof primary === "string" ? primary.trim() : "";
   const sealosOwned =
     !currentPrimary ||
     currentPrimary === "openai/gpt-5.4" ||
     currentPrimary.startsWith("sealos-ai-gateway/");
 
-  if (baseUrl && apiKey && sealosOwned) {
+  if (!baseUrl || !apiKey) {
+    delete config.models?.providers?.["sealos-ai-gateway"];
+    for (const file of fs.globSync("agents/*/agent/models.json", { cwd: stateDir })) {
+      const modelsPath = path.join(stateDir, file);
+      const catalog = readJson(modelsPath);
+      if (catalog.providers?.["sealos-ai-gateway"] === undefined) continue;
+      delete catalog.providers["sealos-ai-gateway"];
+      writeJson(modelsPath, catalog);
+    }
+    if (currentPrimary.startsWith("sealos-ai-gateway/")) {
+      if (typeof model === "string") delete config.agents.defaults.model;
+      else delete model.primary;
+    }
+  } else if (sealosOwned) {
     let payload;
     try {
       const response = await fetch(`${baseUrl}/models`, {
@@ -268,9 +295,7 @@ async function configure() {
   fs.writeFileSync(envTmp, `${envEntries.join("\n")}\n`, { mode: 0o600 });
   fs.renameSync(envTmp, envPath);
 
-  const cfgTmp = `${configPath}.tmp`;
-  fs.writeFileSync(cfgTmp, `${JSON.stringify(config, null, 2)}\n`);
-  fs.renameSync(cfgTmp, configPath);
+  writeJson(configPath, config);
 }
 
 configure().catch((err) => {
